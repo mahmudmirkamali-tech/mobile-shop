@@ -1,0 +1,457 @@
+{
+  "name": "Telegram Price OCR -> AI Parse -> Google Sheets -> Telegram Channel",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "1",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [],
+          "number": [],
+          "string": [
+            {
+              "value1": "={{$json[\"message\"][\"photo\"] ? 'yes' : 'no'}}",
+              "operation": "equal",
+              "value2": "yes"
+            }
+          ]
+        }
+      },
+      "id": "2",
+      "name": "IF Has Photo",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{$json[\"message\"][\"chat\"][\"id\"]}}",
+        "text": "❌ این پیام عکس ندارد. لطفاً تصویر لیست قیمت را ارسال کنید."
+      },
+      "id": "3",
+      "name": "Reply Not Photo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        730,
+        470
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{$json[\"message\"][\"photo\"][$json[\"message\"][\"photo\"].length - 1][\"file_id\"]}}"
+      },
+      "id": "4",
+      "name": "Telegram Get File",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        730,
+        220
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.telegram.org/file/bot{{$env.TELEGRAM_BOT_TOKEN}}/{{$json[\"file_path\"]}}",
+        "responseFormat": "file",
+        "binaryPropertyName": "image"
+      },
+      "id": "5",
+      "name": "Download Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.ocr.space/parse/image",
+        "sendBinaryData": true,
+        "binaryPropertyName": "image",
+        "responseFormat": "json",
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "apikey",
+              "value": "={{$env.OCRSPACE_API_KEY}}"
+            }
+          ]
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "language",
+              "value": "per"
+            },
+            {
+              "name": "isOverlayRequired",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "id": "6",
+      "name": "OCR Space",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1190,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const parsed = $json?.ParsedResults?.[0]?.ParsedText || '';\nif (!parsed || parsed.trim().length < 10) {\n  throw new Error('OCR text is empty or too short');\n}\nreturn [{ json: { ocr_text: parsed } }];"
+      },
+      "id": "7",
+      "name": "Extract OCR Text",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1410,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "تو استخراج‌گر قیمت موبایل هستی. فقط JSON معتبر برگردان، بدون هیچ متن اضافه."
+            },
+            {
+              "role": "user",
+              "content": "=متن OCR خام:\\n{{$json[\"ocr_text\"]}}\\n\\nوظیفه:\\nفقط ردیف‌های معتبر قیمت موبایل را استخراج کن.\\n\\nفرمت خروجی دقیقاً این باشد:\\n[\\n  {\"model\":\"...\",\"cash_price\":12345678,\"stock\":\"موجود\"}\\n]\\n\\nقوانین:\\n- فقط JSON معتبر\\n- cash_price عدد صحیح بدون ویرگول\\n- اگر قیمت مبهم بود حذف شود\\n- stock یکی از: موجود | کم | ناموجود\\n- مدل تکراری حذف شود"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "8",
+      "name": "OpenAI Parse JSON",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [
+        1630,
+        220
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_OPENAI_CRED_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const txt = $json?.choices?.[0]?.message?.content || $json?.data?.[0]?.message?.content || '';\nif (!txt) throw new Error('Empty AI output');\nlet arr;\ntry {\n  arr = JSON.parse(txt);\n} catch (e) {\n  const m = txt.match(/\\[\\s*{[\\s\\S]*}\\s*\\]/);\n  if (!m) throw new Error('JSON array not found in AI output');\n  arr = JSON.parse(m[0]);\n}\nif (!Array.isArray(arr)) throw new Error('AI output is not an array');\n\nconst seen = new Set();\nconst out = [];\nfor (const r of arr) {\n  const model = String(r.model || '').trim();\n  const cash = Number(r.cash_price || 0);\n  let stock = String(r.stock || 'موجود').trim();\n  if (!['موجود','کم','ناموجود'].includes(stock)) stock = 'موجود';\n  if (!model || !Number.isFinite(cash) || cash < 1000000) continue;\n  const key = model.toLowerCase();\n  if (seen.has(key)) continue;\n  seen.add(key);\n  out.push({\n    model,\n    cash_price: Math.round(cash),\n    stock,\n    updated_at: new Date().toISOString()\n  });\n}\nif (!out.length) throw new Error('No valid rows extracted');\nreturn out.map(i => ({ json: i }));"
+      },
+      "id": "9",
+      "name": "Normalize JSON Rows",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "clear",
+        "sheetId": "REPLACE_GOOGLE_SHEET_ID",
+        "range": "prices!A2:D2000"
+      },
+      "id": "10",
+      "name": "Clear Old Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2080,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_GOOGLE_CRED_ID",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "sheetId": "REPLACE_GOOGLE_SHEET_ID",
+        "range": "prices!A:D",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "model": "={{$json[\"model\"]}}",
+            "cash_price": "={{$json[\"cash_price\"]}}",
+            "stock": "={{$json[\"stock\"]}}",
+            "updated_at": "={{$json[\"updated_at\"]}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "11",
+      "name": "Append New Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2300,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_GOOGLE_CRED_ID",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const rows = $input.all().map(i => i.json);\nlet msg = `📱 بروزرسانی قیمت امروز\\n🕒 ${new Date().toLocaleString('fa-IR')}\\n\\n`;\nfor (const r of rows.slice(0, 15)) {\n  msg += `• ${r.model} — ${Number(r.cash_price).toLocaleString('fa-IR')} تومان (${r.stock})\\n`;\n}\nmsg += `\\n✅ لیست کامل در سایت`;\nreturn [{ json: { text: msg } }];"
+      },
+      "id": "12",
+      "name": "Build Summary",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        2520,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "@REPLACE_YOUR_CHANNEL",
+        "text": "={{$json[\"text\"]}}"
+      },
+      "id": "13",
+      "name": "Post To Channel",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        2740,
+        220
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_ADMIN_CHAT_ID",
+        "text": "✅ لیست قیمت با موفقیت آپدیت شد و در کانال منتشر شد."
+      },
+      "id": "14",
+      "name": "Notify Admin Success",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        2960,
+        220
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_TELEGRAM_CRED_ID",
+          "name": "Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "IF Has Photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Has Photo": {
+      "main": [
+        [
+          {
+            "node": "Telegram Get File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Not Photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Get File": {
+      "main": [
+        [
+          {
+            "node": "Download Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image": {
+      "main": [
+        [
+          {
+            "node": "OCR Space",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR Space": {
+      "main": [
+        [
+          {
+            "node": "Extract OCR Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract OCR Text": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Parse JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Parse JSON": {
+      "main": [
+        [
+          {
+            "node": "Normalize JSON Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize JSON Rows": {
+      "main": [
+        [
+          {
+            "node": "Clear Old Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Old Rows": {
+      "main": [
+        [
+          {
+            "node": "Append New Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append New Rows": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Summary": {
+      "main": [
+        [
+          {
+            "node": "Post To Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post To Channel": {
+      "main": [
+        [
+          {
+            "node": "Notify Admin Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1"
+}
